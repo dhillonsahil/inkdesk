@@ -4,7 +4,7 @@ abstract final class AppConstants {
   static const String appName = 'InkDesk';
 
   /// Current semantic version shown in UI and diagnostics.
-  static const String appVersion = '0.1.0';
+  static const String appVersion = '1.0.0';
 
   /// Current `.inkdesk` project format schema version.
   static const int projectSchemaVersion = 1;

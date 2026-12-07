@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=InkDesk
+Comment=Local-first PDF annotation and digital note-taking workspace
+Exec=inkdesk %F
+Icon=inkdesk
+Terminal=false
+Type=Application
+Categories=Office;Graphics;Education;
+MimeType=application/pdf;
+StartupWMClass=inkdesk
+Keywords=PDF;Notes;Ink;Stylus;Wacom;Annotation;

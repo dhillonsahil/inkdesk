@@ -1,0 +1,424 @@
+name: Release Desktop Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Verify Analyze & Tests
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute release tag and semantic version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VER="${TAG#v}"
+          VER="${VER%%+*}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  build_windows:
+    name: Build Windows (EXE, MSI, MSIX, ZIP)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+
+      - name: Build Windows release binary
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.test.outputs.version }}"
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter build windows --release --build-name="$ver" --build-number=1
+
+      - name: Package Portable ZIP & Inno Setup EXE
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.test.outputs.tag }}"
+          $ver = "${{ needs.test.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $releaseDir = "build\windows\x64\runner\Release"
+
+          # 1. Portable ZIP
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "dist\InkDesk-$tag-windows-x64-portable.zip" -Force
+
+          # 2. Inno Setup EXE Installer
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=$ver" "packaging\windows\inkdesk.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Move-Item "dist\InkDesk-$ver-windows-x64-setup.exe" "dist\InkDesk-$tag-windows-x64-setup.exe" -Force
+
+      - name: Package WiX MSI Installer
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.test.outputs.tag }}"
+          $ver = "${{ needs.test.outputs.version }}"
+          dotnet tool install --global wix --version 5.0.2
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+
+          $releaseRoot = (Resolve-Path "build\windows\x64\runner\Release").Path
+          $wixWork = "build\wix"
+          New-Item -ItemType Directory -Force -Path $wixWork | Out-Null
+
+          $dirCounter = 0
+          $compCounter = 0
+          $dirMap = @{ "" = "INSTALLFOLDER" }
+          $dirTreeXml = New-Object System.Text.StringBuilder
+          $compXml = New-Object System.Text.StringBuilder
+
+          function Emit-DirectoryTree([string]$relPath, [string]$indent) {
+            $fullPath = if ($relPath -eq "") { $releaseRoot } else { Join-Path $releaseRoot $relPath }
+            $subDirs = Get-ChildItem -Path $fullPath -Directory
+            foreach ($sd in $subDirs) {
+              $childRel = if ($relPath -eq "") { $sd.Name } else { "$relPath\$($sd.Name)" }
+              $script:dirCounter++
+              $dId = "DIR_$($script:dirCounter)"
+              $dirMap[$childRel] = $dId
+              [void]$dirTreeXml.AppendLine("$indent<Directory Id=""$dId"" Name=""$($sd.Name)"">")
+              Emit-DirectoryTree $childRel "$indent  "
+              [void]$dirTreeXml.AppendLine("$indent</Directory>")
+            }
+          }
+
+          Emit-DirectoryTree "" "          "
+
+          $allFiles = Get-ChildItem -Path $releaseRoot -File -Recurse
+          foreach ($f in $allFiles) {
+            $relParent = $f.DirectoryName.Substring($releaseRoot.Length).TrimStart('\')
+            $dirId = $dirMap[$relParent]
+            $script:compCounter++
+            $cId = "CMP_$($script:compCounter)"
+            $fId = "FIL_$($script:compCounter)"
+            $src = [System.Security.SecurityElement]::Escape($f.FullName)
+            $isExe = $f.FullName -eq (Join-Path $releaseRoot "inkdesk.exe")
+            [void]$compXml.AppendLine("      <Component Id=""$cId"" Directory=""$dirId"" Guid=""*"">")
+            if ($isExe) {
+              [void]$compXml.AppendLine("        <File Id=""$fId"" Source=""$src"" KeyPath=""yes"">")
+              [void]$compXml.AppendLine("          <Shortcut Id=""StartMenuShortcut"" Directory=""ApplicationProgramsFolder"" Name=""InkDesk"" WorkingDirectory=""INSTALLFOLDER"" Advertise=""yes"" Icon=""InkDeskIcon.ico"" />")
+              [void]$compXml.AppendLine("        </File>")
+            } else {
+              [void]$compXml.AppendLine("        <File Id=""$fId"" Source=""$src"" KeyPath=""yes"" />")
+            }
+            [void]$compXml.AppendLine("      </Component>")
+          }
+
+          $iconPath = (Resolve-Path "windows\runner\resources\app_icon.ico").Path
+          $wxsContent = @"
+          <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+            <Package Name="InkDesk"
+                     Manufacturer="InkDesk"
+                     Version="$ver.0"
+                     UpgradeCode="48B51A79-E9B1-47C1-9072-7F1E72E83210"
+                     Scope="perMachine">
+              <MajorUpgrade DowngradeErrorMessage="A newer version of InkDesk is already installed." />
+              <MediaTemplate EmbedCab="yes" />
+              <Icon Id="InkDeskIcon.ico" SourceFile="$iconPath" />
+              <Property Id="ARPPRODUCTICON" Value="InkDeskIcon.ico" />
+
+              <StandardDirectory Id="ProgramFiles64Folder">
+                <Directory Id="INSTALLFOLDER" Name="InkDesk">
+          $($dirTreeXml.ToString().TrimEnd())
+                </Directory>
+              </StandardDirectory>
+
+              <StandardDirectory Id="ProgramMenuFolder">
+                <Directory Id="ApplicationProgramsFolder" Name="InkDesk" />
+              </StandardDirectory>
+
+              <Feature Id="MainFeature" Title="InkDesk Application" Level="1">
+                <ComponentGroupRef Id="ProductComponents" />
+              </Feature>
+
+              <ComponentGroup Id="ProductComponents">
+          $($compXml.ToString().TrimEnd())
+              </ComponentGroup>
+            </Package>
+          </Wix>
+          "@
+          Set-Content -Path "$wixWork\inkdesk.wxs" -Value $wxsContent -Encoding UTF8
+          wix build "$wixWork\inkdesk.wxs" -arch x64 -o "dist\InkDesk-$tag-windows-x64.msi"
+          if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
+
+      - name: Package MSIX Package
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.test.outputs.tag }}"
+          $ver = "${{ needs.test.outputs.version }}"
+          $stage = "build\msix_stage"
+          New-Item -ItemType Directory -Force -Path "$stage\Assets" | Out-Null
+          Copy-Item -Path "build\windows\x64\runner\Release\*" -Destination $stage -Recurse -Force
+          Copy-Item "macos\Runner\Assets.xcassets\AppIcon.appiconset\app_icon_64.png" "$stage\Assets\StoreLogo.png" -Force
+          Copy-Item "macos\Runner\Assets.xcassets\AppIcon.appiconset\app_icon_64.png" "$stage\Assets\Square44x44Logo.png" -Force
+          Copy-Item "macos\Runner\Assets.xcassets\AppIcon.appiconset\app_icon_256.png" "$stage\Assets\Square150x150Logo.png" -Force
+          $manifest = (Get-Content "packaging\windows\AppxManifest.xml" -Raw) -replace 'Version="1\.0\.0\.0"', "Version=""$ver.0"""
+          Set-Content -Path "$stage\AppxManifest.xml" -Value $manifest -Encoding UTF8
+
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "makeappx.exe" |
+            Where-Object { $_.FullName -like "*\x64\makeappx.exe" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $makeappx) { throw "makeappx.exe not found" }
+          & $makeappx pack /o /d $stage /p "dist\InkDesk-$tag-windows-x64.msix"
+          if ($LASTEXITCODE -ne 0) { throw "makeappx failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist/*
+
+  build_macos:
+    name: Build macOS (DMG, PKG, ZIP Universal)
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+
+      - name: Build macOS universal release
+        run: |
+          VER="${{ needs.test.outputs.version }}"
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter build macos --release --build-name="$VER" --build-number=1
+
+      - name: Package DMG, PKG, and ZIP
+        run: |
+          TAG="${{ needs.test.outputs.tag }}"
+          VER="${{ needs.test.outputs.version }}"
+          APP_PATH="build/macos/Build/Products/Release/inkdesk.app"
+          mkdir -p dist dmg_staging
+
+          # Ad-hoc sign bundle cleanly so Gatekeeper/sandbox metadata is well-formed
+          codesign --force --deep --sign - "$APP_PATH"
+
+          # 1. ZIP Archive
+          ditto -c -k --keepParent "$APP_PATH" "dist/InkDesk-${TAG}-macos-universal.zip"
+
+          # 2. DMG Disk Image with Applications drag-link
+          cp -R "$APP_PATH" "dmg_staging/InkDesk.app"
+          ln -s /Applications "dmg_staging/Applications"
+          hdiutil create -volname "InkDesk $TAG" -srcfolder dmg_staging -ov -format UDZO "dist/InkDesk-${TAG}-macos-universal.dmg"
+
+          # 3. PKG Installer
+          pkgbuild --component "$APP_PATH" --install-location "/Applications" --version "$VER" "dist/InkDesk-${TAG}-macos-universal.pkg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          path: dist/*
+
+  build_linux:
+    name: Build Linux (AppImage, DEB, RPM, TAR.GZ)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build & packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libgtk-3-dev \
+            liblzma-dev \
+            libblkid-dev \
+            libsqlite3-dev \
+            desktop-file-utils \
+            rpm \
+            dpkg \
+            wget \
+            file
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+
+      - name: Build Linux release bundle
+        run: |
+          VER="${{ needs.test.outputs.version }}"
+          flutter config --enable-linux-desktop
+          flutter pub get
+          flutter build linux --release --build-name="$VER" --build-number=1
+
+      - name: Package TAR.GZ, AppImage, DEB, and RPM
+        run: |
+          TAG="${{ needs.test.outputs.tag }}"
+          VER="${{ needs.test.outputs.version }}"
+          BUNDLE="build/linux/x64/release/bundle"
+          ICON="macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png"
+          mkdir -p dist
+
+          # 1. Portable TAR.GZ
+          mkdir -p stage_tar/inkdesk
+          cp -r "$BUNDLE"/* stage_tar/inkdesk/
+          tar -czf "dist/InkDesk-${TAG}-linux-x64.tar.gz" -C stage_tar inkdesk
+
+          # 2. AppImage
+          mkdir -p AppDir/usr/lib/inkdesk AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp -r "$BUNDLE"/* AppDir/usr/lib/inkdesk/
+          ln -sf ../lib/inkdesk/inkdesk AppDir/usr/bin/inkdesk
+          ln -sf usr/lib/inkdesk/inkdesk AppDir/AppRun
+          chmod +x AppDir/usr/lib/inkdesk/inkdesk
+          cp packaging/linux/inkdesk.desktop AppDir/inkdesk.desktop
+          cp packaging/linux/inkdesk.desktop AppDir/usr/share/applications/inkdesk.desktop
+          cp "$ICON" AppDir/inkdesk.png
+          cp "$ICON" AppDir/usr/share/icons/hicolor/256x256/apps/inkdesk.png
+
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./appimagetool-x86_64.AppImage --no-appstream AppDir "dist/InkDesk-${TAG}-linux-x64.AppImage"
+
+          # 3. Debian / Ubuntu .deb
+          DEB_ROOT="deb_root"
+          mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/opt/inkdesk" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps"
+          cp -r "$BUNDLE"/* "$DEB_ROOT/opt/inkdesk/"
+          ln -sf /opt/inkdesk/inkdesk "$DEB_ROOT/usr/bin/inkdesk"
+          cp packaging/linux/inkdesk.desktop "$DEB_ROOT/usr/share/applications/inkdesk.desktop"
+          cp "$ICON" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/inkdesk.png"
+          cat <<EOF > "$DEB_ROOT/DEBIAN/control"
+          Package: inkdesk
+          Version: ${VER}
+          Section: editors
+          Priority: optional
+          Architecture: amd64
+          Maintainer: InkDesk <sahil2742002@gmail.com>
+          Depends: libc6, libgl1, libgtk-3-0, libstdc++6
+          Description: Local-first PDF annotation and digital note-taking workspace
+           InkDesk is a local-first desktop PDF annotator and digital notebook
+           optimized for Wacom tablets and styluses.
+          EOF
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" "dist/InkDesk-${TAG}-linux-amd64.deb"
+
+          # 4. Fedora / RHEL / openSUSE .rpm
+          RPM_TOP="$(pwd)/rpm_top"
+          mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          mkdir -p "rpm_src/inkdesk-${VER}"
+          cp -r "$BUNDLE"/* "rpm_src/inkdesk-${VER}/"
+          cp packaging/linux/inkdesk.desktop "rpm_src/inkdesk-${VER}/"
+          cp "$ICON" "rpm_src/inkdesk-${VER}/inkdesk.png"
+          tar -czf "$RPM_TOP/SOURCES/inkdesk-${VER}.tar.gz" -C rpm_src "inkdesk-${VER}"
+
+          cat <<EOF > "$RPM_TOP/SPECS/inkdesk.spec"
+          %global debug_package %{nil}
+          AutoReqProv:    no
+          Name:           inkdesk
+          Version:        ${VER}
+          Release:        1
+          Summary:        Local-first PDF annotation and digital note-taking workspace
+          License:        MIT
+          URL:            https://github.com/${{ github.repository }}
+          Source0:        inkdesk-${VER}.tar.gz
+          Requires:       gtk3, glibc, libstdc++
+
+          %description
+          InkDesk is a fast, local-first desktop PDF annotator and handwritten-note workspace.
+
+          %prep
+          %setup -q
+
+          %install
+          mkdir -p %{buildroot}/opt/inkdesk
+          mkdir -p %{buildroot}/usr/bin
+          mkdir -p %{buildroot}/usr/share/applications
+          mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps
+          cp -r ./* %{buildroot}/opt/inkdesk/
+          rm -f %{buildroot}/opt/inkdesk/inkdesk.desktop %{buildroot}/opt/inkdesk/inkdesk.png
+          ln -sf /opt/inkdesk/inkdesk %{buildroot}/usr/bin/inkdesk
+          install -m 644 inkdesk.desktop %{buildroot}/usr/share/applications/inkdesk.desktop
+          install -m 644 inkdesk.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/inkdesk.png
+
+          %files
+          /opt/inkdesk
+          /usr/bin/inkdesk
+          /usr/share/applications/inkdesk.desktop
+          /usr/share/icons/hicolor/256x256/apps/inkdesk.png
+          EOF
+          rpmbuild --define "_topdir ${RPM_TOP}" --target x86_64 -bb "$RPM_TOP/SPECS/inkdesk.spec"
+          cp "$RPM_TOP/RPMS/x86_64/"*.rpm "dist/InkDesk-${TAG}-linux-x86_64.rpm"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: dist/*
+
+  publish_release:
+    name: Publish GitHub Release
+    needs: [ test, build_windows, build_macos, build_linux ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release_assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Create Public GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.test.outputs.tag }}
+          name: InkDesk ${{ needs.test.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: release_assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
