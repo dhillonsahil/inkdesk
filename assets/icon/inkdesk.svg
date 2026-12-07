@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="55%" stop-color="#1E3A8A"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+    <linearGradient id="nib" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded squircle tile -->
+  <rect x="48" y="48" width="928" height="928" rx="208" fill="url(#bg)"/>
+  <rect x="48" y="48" width="928" height="928" rx="208" fill="none" stroke="#60A5FA" stroke-opacity="0.28" stroke-width="6"/>
+
+  <!-- Document sheet -->
+  <path d="M240 200 H630 L764 334 V804 C764 826 746 844 724 844 H240 C218 844 200 826 200 804 V240 C200 218 218 200 240 200 Z" fill="url(#paper)"/>
+  <!-- Folded page corner -->
+  <path d="M630 200 V310 C630 323 641 334 654 334 H764 Z" fill="#CBD5E1"/>
+
+  <!-- Subtle notebook lines -->
+  <g stroke="#CBD5E1" stroke-width="10" stroke-linecap="round">
+    <line x1="272" y1="360" x2="560" y2="360"/>
+    <line x1="272" y1="436" x2="672" y2="436"/>
+    <line x1="272" y1="512" x2="520" y2="512"/>
+  </g>
+
+  <!-- Ink swoosh -->
+  <path d="M268 706 C360 640 432 764 548 674 C598 634 630 604 660 594"
+        fill="none" stroke="url(#ink)" stroke-width="32" stroke-linecap="round"/>
+
+  <!-- Precision stylus -->
+  <g transform="translate(650 560) rotate(-42)">
+    <polygon points="0,0 56,-28 56,28" fill="#F8FAFC" stroke="#0F172A" stroke-width="8" stroke-linejoin="round"/>
+    <polygon points="0,0 22,-11 22,11" fill="#0F172A"/>
+    <rect x="56" y="-28" width="290" height="56" rx="10" fill="url(#nib)" stroke="#0F172A" stroke-width="8"/>
+    <rect x="346" y="-28" width="54" height="56" rx="14" fill="#F59E0B" stroke="#0F172A" stroke-width="8"/>
+  </g>
+</svg>

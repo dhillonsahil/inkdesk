@@ -299,6 +299,7 @@ jobs:
           VER="${{ needs.test.outputs.version }}"
           BUNDLE="build/linux/x64/release/bundle"
           ICON="macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png"
+          ICON512="macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_512.png"
           mkdir -p dist
 
           # 1. Portable TAR.GZ
@@ -307,15 +308,16 @@ jobs:
           tar -czf "dist/InkDesk-${TAG}-linux-x64.tar.gz" -C stage_tar inkdesk
 
           # 2. AppImage
-          mkdir -p AppDir/usr/lib/inkdesk AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          mkdir -p AppDir/usr/lib/inkdesk AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps AppDir/usr/share/icons/hicolor/512x512/apps
           cp -r "$BUNDLE"/* AppDir/usr/lib/inkdesk/
           ln -sf ../lib/inkdesk/inkdesk AppDir/usr/bin/inkdesk
           ln -sf usr/lib/inkdesk/inkdesk AppDir/AppRun
           chmod +x AppDir/usr/lib/inkdesk/inkdesk
           cp packaging/linux/inkdesk.desktop AppDir/inkdesk.desktop
           cp packaging/linux/inkdesk.desktop AppDir/usr/share/applications/inkdesk.desktop
-          cp "$ICON" AppDir/inkdesk.png
+          cp "$ICON512" AppDir/inkdesk.png
           cp "$ICON" AppDir/usr/share/icons/hicolor/256x256/apps/inkdesk.png
+          cp "$ICON512" AppDir/usr/share/icons/hicolor/512x512/apps/inkdesk.png
 
           wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
